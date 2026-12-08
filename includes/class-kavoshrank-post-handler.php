@@ -113,6 +113,8 @@ class KavoshRank_Post_REST_Handler {
      * Callback for GET /wp-json/kavoshrank/v1/posts
      */
     public static function handle_get_posts( WP_REST_Request $request ) {
+        global $wpdb;
+
         $limit          = absint( $request->get_param( 'limit' ) ?: 100 );
         $search         = sanitize_text_field( $request->get_param( 'search' ) ?: '' );
         $status         = sanitize_text_field( $request->get_param( 'status' ) ?: 'any' );
@@ -124,55 +126,66 @@ class KavoshRank_Post_REST_Handler {
         }
         $only_generated = ( $only_generated_param === '1' || $only_generated_param === 'true' || $only_generated_param === 1 || $only_generated_param === true );
 
-        $generated_meta_query = array(
-            'relation' => 'OR',
-            array(
-                'key'     => '_kavoshrank_generated',
-                'compare' => 'EXISTS',
-            ),
-            array(
-                'key'     => '_kavoshrank_article_id',
-                'compare' => 'EXISTS',
-            ),
-            array(
-                'key'     => '_kavoshrank_content_matrix_dimension',
-                'compare' => 'EXISTS',
-            ),
-            array(
-                'key'     => '_kavoshrank_pillar_category',
-                'compare' => 'EXISTS',
-            ),
-            array(
-                'key'     => '_kavoshrank_sub_category',
-                'compare' => 'EXISTS',
-            ),
-            array(
-                'key'     => '_kavoshrank_product_specs',
-                'compare' => 'EXISTS',
-            ),
-            array(
-                'key'     => '_kavoshrank_related_product_id',
-                'compare' => 'EXISTS',
-            ),
-            array(
-                'key'     => '_kavoshrank_related_post_id',
-                'compare' => 'EXISTS',
-            ),
-            array(
-                'key'     => '_tsw_generated',
-                'compare' => 'EXISTS',
-            ),
-            array(
-                'key'     => '_tsw_article_id',
-                'compare' => 'EXISTS',
-            ),
+        $summary_param = $request->get_param( 'summary' );
+        $summary_mode  = ( $summary_param === '1' || $summary_param === 'true' || $summary_param === 1 || $summary_param === true );
+
+        $generated_meta_keys = array(
+            '_kavoshrank_generated',
+            '_kavoshrank_article_id',
+            '_kavoshrank_content_matrix_dimension',
+            '_kavoshrank_pillar_category',
+            '_kavoshrank_sub_category',
+            '_kavoshrank_product_specs',
+            '_kavoshrank_related_product_id',
+            '_kavoshrank_related_post_id',
+            '_tsw_generated',
+            '_tsw_article_id',
         );
 
         $posts_limit = $limit > 0 ? $limit : 100;
-        $post_status = ( $status !== 'any' && ! empty( $status ) ) ? $status : array( 'publish', 'draft', 'future', 'pending' );
+        $post_status = ( $status !== 'any' && ! empty( $status ) ) ? array( $status ) : array( 'publish', 'draft', 'future', 'pending' );
 
         $posts = array();
-        if ( $requested_type === 'post' ) {
+        if ( $only_generated ) {
+            $target_types = array( 'post' );
+            if ( $requested_type === 'product' ) {
+                $target_types = post_type_exists( 'product' ) ? array( 'product' ) : array();
+            } elseif ( $requested_type !== 'post' ) {
+                $target_types = post_type_exists( 'product' ) ? array( 'post', 'product' ) : array( 'post' );
+            }
+
+            if ( ! empty( $target_types ) ) {
+                $type_placeholders   = implode( ',', array_fill( 0, count( $target_types ), '%s' ) );
+                $status_placeholders = implode( ',', array_fill( 0, count( $post_status ), '%s' ) );
+                $meta_placeholders   = implode( ',', array_fill( 0, count( $generated_meta_keys ), '%s' ) );
+
+                $where_sql = "p.post_type IN ($type_placeholders) AND p.post_status IN ($status_placeholders)";
+                $params    = array_merge( $target_types, $post_status );
+
+                if ( ! empty( $search ) ) {
+                    $like       = '%' . $wpdb->esc_like( $search ) . '%';
+                    $where_sql .= ' AND (p.post_title LIKE %s OR p.post_content LIKE %s)';
+                    $params[]   = $like;
+                    $params[]   = $like;
+                }
+
+                $where_sql .= " AND EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key IN ($meta_placeholders))";
+                $params     = array_merge( $params, $generated_meta_keys );
+                $params[]   = $posts_limit;
+
+                // Single EXISTS query avoids 10-way LEFT JOIN meta_query scans on wp_postmeta.
+                $sql  = $wpdb->prepare(
+                    "SELECT p.* FROM {$wpdb->posts} p WHERE $where_sql ORDER BY p.post_date DESC, p.ID DESC LIMIT %d",
+                    $params
+                );
+                $rows = $wpdb->get_results( $sql );
+                if ( ! empty( $rows ) ) {
+                    foreach ( $rows as $row ) {
+                        $posts[] = new WP_Post( $row );
+                    }
+                }
+            }
+        } elseif ( $requested_type === 'post' ) {
             $args = array(
                 'numberposts' => $posts_limit,
                 'post_type'   => 'post',
@@ -182,9 +195,6 @@ class KavoshRank_Post_REST_Handler {
             );
             if ( ! empty( $search ) ) {
                 $args['s'] = $search;
-            }
-            if ( $only_generated ) {
-                $args['meta_query'] = $generated_meta_query;
             }
             $posts = get_posts( $args );
         } elseif ( $requested_type === 'product' ) {
@@ -197,9 +207,6 @@ class KavoshRank_Post_REST_Handler {
             );
             if ( ! empty( $search ) ) {
                 $args['s'] = $search;
-            }
-            if ( $only_generated ) {
-                $args['meta_query'] = $generated_meta_query;
             }
             $posts = get_posts( $args );
         } else {
@@ -222,10 +229,6 @@ class KavoshRank_Post_REST_Handler {
                 $post_args['s'] = $search;
                 $prod_args['s'] = $search;
             }
-            if ( $only_generated ) {
-                $post_args['meta_query'] = $generated_meta_query;
-                $prod_args['meta_query'] = $generated_meta_query;
-            }
 
             $blog_posts = get_posts( $post_args );
             $prod_posts = post_type_exists( 'product' ) ? get_posts( $prod_args ) : array();
@@ -241,6 +244,12 @@ class KavoshRank_Post_REST_Handler {
             } );
 
             $posts = array_slice( $merged, 0, $posts_limit );
+        }
+
+        if ( ! empty( $posts ) ) {
+            $post_ids = wp_list_pluck( $posts, 'ID' );
+            update_meta_cache( 'post', $post_ids );
+            update_object_term_cache( $post_ids, array( 'post', 'product' ) );
         }
 
         $results = array();
@@ -300,7 +309,7 @@ class KavoshRank_Post_REST_Handler {
                 'topic'           => $p->post_title,
                 'title'           => $p->post_title,
                 'slug'            => $p->post_name,
-                'content'         => $p->post_content,
+                'content'         => $summary_mode ? '' : $p->post_content,
                 'content_type'    => $p->post_type === 'product' ? 'product' : 'article',
                 'category'        => (string) $cat_name,
                 'focus_keyword'   => (string) get_post_meta( $p->ID, '_yoast_wpseo_focuskw', true ),
@@ -316,12 +325,11 @@ class KavoshRank_Post_REST_Handler {
             );
 
             if ( $p->post_type === 'product' ) {
-                $wc_prod = function_exists( 'wc_get_product' ) ? wc_get_product( $p->ID ) : null;
                 $item_data['short_description'] = (string) $p->post_excerpt;
-                $item_data['sku']               = $wc_prod ? (string) $wc_prod->get_sku() : (string) get_post_meta( $p->ID, '_sku', true );
-                $item_data['regular_price']     = $wc_prod ? (string) $wc_prod->get_regular_price() : (string) get_post_meta( $p->ID, '_regular_price', true );
-                $item_data['sale_price']        = $wc_prod ? (string) $wc_prod->get_sale_price() : (string) get_post_meta( $p->ID, '_sale_price', true );
-                $item_data['price']             = $wc_prod ? (string) $wc_prod->get_price() : (string) get_post_meta( $p->ID, '_price', true );
+                $item_data['sku']               = (string) get_post_meta( $p->ID, '_sku', true );
+                $item_data['regular_price']     = (string) get_post_meta( $p->ID, '_regular_price', true );
+                $item_data['sale_price']        = (string) get_post_meta( $p->ID, '_sale_price', true );
+                $item_data['price']             = (string) get_post_meta( $p->ID, '_price', true );
                 $item_data['catalog_mode']      = get_post_meta( $p->ID, '_kavoshrank_catalog_mode', true ) === 'yes';
                 $item_data['button_label']      = (string) get_post_meta( $p->ID, '_kavoshrank_button_label', true );
                 $prod_specs                     = get_post_meta( $p->ID, '_kavoshrank_product_specs', true );
@@ -381,6 +389,20 @@ class KavoshRank_Post_REST_Handler {
         $sub_cat       = sanitize_text_field( $params['sub_category'] ?? '' );
         $matrix_dim    = sanitize_text_field( $params['content_matrix_dimension'] ?? '' );
         $is_expansion  = ! empty( $params['is_expansion'] );
+        $raw_tags      = $params['tags'] ?? array();
+        $tags          = array();
+        if ( is_string( $raw_tags ) ) {
+            $raw_tags = explode( ',', $raw_tags );
+        }
+        if ( is_array( $raw_tags ) ) {
+            foreach ( $raw_tags as $raw_tag ) {
+                $clean_tag = sanitize_text_field( ltrim( trim( (string) $raw_tag ), '#' ) );
+                if ( ! empty( $clean_tag ) ) {
+                    $tags[] = $clean_tag;
+                }
+            }
+            $tags = array_values( array_unique( $tags ) );
+        }
         $featured_media_id = absint( $params['featured_media_id'] ?? ( $params['featured_media'] ?? ( $params['thumbnail_id'] ?? 0 ) ) );
         $featured_img  = $params['featured_image'] ?? ( $params['featured_image_url'] ?? ( $params['image_url'] ?? ( $params['thumbnail_url'] ?? '' ) ) );
         if ( ( empty( $featured_img ) || strpos( (string) $featured_img, 'blob:' ) === 0 ) && ! empty( $content ) ) {
@@ -495,6 +517,10 @@ class KavoshRank_Post_REST_Handler {
                 // Assign category & featured image if provided
                 if ( $category_id > 0 ) {
                     wp_set_post_terms( $existing_post_id, array( $category_id ), $taxonomy );
+                }
+                if ( ! empty( $tags ) ) {
+                    $tag_taxonomy = ( $post_type === 'product' ) ? 'product_tag' : 'post_tag';
+                    wp_set_post_terms( $existing_post_id, $tags, $tag_taxonomy, false );
                 }
                 if ( $featured_media_id > 0 ) {
                     set_post_thumbnail( $existing_post_id, $featured_media_id );
@@ -636,6 +662,10 @@ class KavoshRank_Post_REST_Handler {
         // Set Category Term (Created or Resolved)
         if ( $category_id > 0 ) {
             wp_set_post_terms( $post_id, array( $category_id ), $taxonomy );
+        }
+        if ( ! empty( $tags ) ) {
+            $tag_taxonomy = ( $post_type === 'product' ) ? 'product_tag' : 'post_tag';
+            wp_set_post_terms( $post_id, $tags, $tag_taxonomy, false );
         }
 
         // Sideload and assign Featured Image
