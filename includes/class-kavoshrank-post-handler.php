@@ -302,6 +302,7 @@ class KavoshRank_Post_REST_Handler {
             $words = count( preg_split( '/\s+/u', wp_strip_all_tags( $p->post_content ), -1, PREG_SPLIT_NO_EMPTY ) );
             $token_cost = max( 450, intval( $words * 0.75 ) );
 
+            $permalink = get_permalink( $p->ID );
             $item_data = array(
                 'id'              => $p->ID,
                 'post_id'         => $p->ID,
@@ -309,6 +310,8 @@ class KavoshRank_Post_REST_Handler {
                 'topic'           => $p->post_title,
                 'title'           => $p->post_title,
                 'slug'            => $p->post_name,
+                'url'             => $permalink ? (string) $permalink : '',
+                'link'            => $permalink ? (string) $permalink : '',
                 'content'         => $summary_mode ? '' : $p->post_content,
                 'content_type'    => $p->post_type === 'product' ? 'product' : 'article',
                 'category'        => (string) $cat_name,
