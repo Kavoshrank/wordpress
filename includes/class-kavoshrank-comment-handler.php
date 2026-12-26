@@ -15,6 +15,158 @@ class KavoshRank_Comment_REST_Handler {
      */
     public static function init() {
         add_filter( 'woocommerce_product_tabs', array( __CLASS__, 'add_faq_product_tab' ) );
+        add_filter( 'the_content', array( __CLASS__, 'append_faq_block_to_content' ), 20 );
+        add_action( 'wp_head', array( __CLASS__, 'render_standalone_faq_schema' ), 30 );
+    }
+
+    /**
+     * Render stored FAQs visibly at the bottom of posts and pages via the_content
+     * without mutating the saved post_content in wp-admin.
+     *
+     * @param string $content
+     * @return string
+     */
+    public static function append_faq_block_to_content( $content ) {
+        if ( is_admin() || is_feed() || ! is_singular( array( 'post', 'page' ) ) || ! is_main_query() || ! in_the_loop() ) {
+            return $content;
+        }
+        if ( strpos( (string) $content, 'kavoshrank-faq-wrapper' ) !== false ) {
+            return $content;
+        }
+        global $post;
+        if ( ! $post ) {
+            return $content;
+        }
+        $faqs = get_post_meta( $post->ID, '_kavoshrank_faqs', true );
+        if ( empty( $faqs ) || ! is_array( $faqs ) ) {
+            return $content;
+        }
+
+        $items_html = '';
+        foreach ( $faqs as $item ) {
+            $q = esc_html( trim( (string) ( $item['question'] ?? '' ) ) );
+            $a = nl2br( esc_html( trim( (string) ( $item['answer'] ?? '' ) ) ) );
+            if ( $q === '' || $a === '' ) {
+                continue;
+            }
+            $items_html .= '<details class="kavoshrank-faq-item" style="margin-bottom:0.75rem;border:1px solid #e2e8f0;border-radius:0.75rem;background:#ffffff;overflow:hidden;">';
+            $items_html .= '<summary style="cursor:pointer;padding:0.9rem 1.1rem;font-weight:600;color:#0f172a;list-style:none;">' . $q . '</summary>';
+            $items_html .= '<div style="padding:0 1.1rem 1rem;color:#475569;line-height:1.75;border-top:1px solid #f1f5f9;">' . $a . '</div>';
+            $items_html .= '</details>';
+        }
+
+        if ( $items_html === '' ) {
+            return $content;
+        }
+
+        $block  = "\n" . '<section class="kavoshrank-faq-wrapper" dir="rtl" style="margin-top:2rem;padding:1.25rem;border:1px solid #e2e8f0;border-radius:1rem;background:#f8fafc;">';
+        $block .= '<h2 class="kavoshrank-faq-heading" style="margin:0 0 1rem;font-size:1.25rem;font-weight:700;color:#0f172a;">پرسش‌های متداول</h2>';
+        $block .= '<div class="kavoshrank-faq-list">' . $items_html . '</div>';
+        $block .= '</section>' . "\n";
+
+        return $content . $block;
+    }
+
+    /**
+     * Emit FAQPage JSON-LD in <head> for posts/pages/products that have stored
+     * _kavoshrank_faqs when the full KavoshRank_Schema engine is turned off.
+     */
+    public static function render_standalone_faq_schema() {
+        if ( is_admin() || is_feed() || ! is_singular( array( 'post', 'page', 'product' ) ) ) {
+            return;
+        }
+        // Avoid duplicate FAQPage JSON-LD when the unified schema engine is active.
+        if ( get_option( 'kavoshrank_enable_schema', '0' ) === '1' ) {
+            return;
+        }
+        $post = get_post();
+        if ( ! $post ) {
+            return;
+        }
+        $faqs = get_post_meta( $post->ID, '_kavoshrank_faqs', true );
+        if ( empty( $faqs ) || ! is_array( $faqs ) ) {
+            return;
+        }
+
+        $entities = array();
+        foreach ( $faqs as $item ) {
+            $q = trim( wp_strip_all_tags( (string) ( $item['question'] ?? '' ) ) );
+            $a = trim( wp_strip_all_tags( (string) ( $item['answer'] ?? '' ) ) );
+            if ( $q === '' || $a === '' ) {
+                continue;
+            }
+            $entities[] = array(
+                '@type'          => 'Question',
+                'name'           => $q,
+                'acceptedAnswer' => array(
+                    '@type' => 'Answer',
+                    'text'  => $a,
+                ),
+            );
+        }
+
+        if ( empty( $entities ) ) {
+            return;
+        }
+
+        $schema = array(
+            '@context'   => 'https://schema.org',
+            '@type'      => 'FAQPage',
+            'mainEntity' => $entities,
+        );
+
+        echo "\n" . '<!-- KavoshRank FAQPage Schema -->' . "\n";
+        echo '<script type="application/ld+json">' . "\n";
+        echo wp_json_encode( $schema, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT );
+        echo "\n" . '</script>' . "\n";
+    }
+
+    /**
+     * Return stored _kavoshrank_faqs for a post/page/product.
+     *
+     * @param WP_REST_Request $request
+     * @return WP_REST_Response
+     */
+    public static function handle_get_qa_faqs( WP_REST_Request $request ) {
+        $post_id = absint( $request->get_param( 'post_id' ) );
+        $post    = $post_id ? get_post( $post_id ) : null;
+        if ( ! $post ) {
+            return new WP_REST_Response( array(
+                'status'  => 'error',
+                'message' => 'نوشته یا محصول مقصد در وردپرس یافت نشد.',
+                'pairs'   => array(),
+            ), 404 );
+        }
+
+        $faqs = get_post_meta( $post_id, '_kavoshrank_faqs', true );
+        if ( ! is_array( $faqs ) ) {
+            $faqs = array();
+        }
+
+        $pairs = array();
+        $idx   = 1;
+        foreach ( $faqs as $item ) {
+            $q = trim( (string) ( $item['question'] ?? '' ) );
+            $a = trim( (string) ( $item['answer'] ?? '' ) );
+            if ( $q === '' || $a === '' ) {
+                continue;
+            }
+            $pairs[] = array(
+                'id'       => $idx,
+                'question' => $q,
+                'reply'    => $a,
+                'status'   => 'published',
+                'date'     => (string) ( $item['date'] ?? '' ),
+            );
+            $idx++;
+        }
+
+        return new WP_REST_Response( array(
+            'status'  => 'success',
+            'post_id' => $post_id,
+            'count'   => count( $pairs ),
+            'pairs'   => $pairs,
+        ), 200 );
     }
 
     /**
@@ -136,15 +288,23 @@ class KavoshRank_Comment_REST_Handler {
             $brand_name = 'پشتیبانی فروشگاه';
         }
 
-        // Load existing structured FAQs
+        // Load existing structured FAQs and index normalized questions for deduplication.
         $existing_faqs = get_post_meta( $post_id, '_kavoshrank_faqs', true );
         if ( ! is_array( $existing_faqs ) ) {
             $existing_faqs = array();
         }
+        $seen_questions = array();
+        foreach ( $existing_faqs as $ex ) {
+            $ex_q = mb_strtolower( trim( preg_replace( '/\s+/u', ' ', (string) ( $ex['question'] ?? '' ) ) ) );
+            if ( $ex_q !== '' ) {
+                $seen_questions[ $ex_q ] = true;
+            }
+        }
 
         // Product Q&A lives in the FAQ tab and schema only; comments on a product
         // would show up as unrated store "reviews".
-        $as_comments = 'product' !== $post->post_type;
+        $as_comments  = 'product' !== $post->post_type;
+        $meta_updated = false;
 
         $now     = current_time( 'timestamp' );
         $results = array();
@@ -171,15 +331,18 @@ class KavoshRank_Comment_REST_Handler {
             $a_timestamp      = $q_timestamp + 1;
             $q_date_formatted = date( 'Y-m-d H:i:s', $q_timestamp );
             $a_date_formatted = date( 'Y-m-d H:i:s', $a_timestamp );
-
-            // Append to structured store FAQs
-            $existing_faqs[] = array(
-                'question' => $question,
-                'answer'   => $reply,
-                'date'     => $q_date_formatted,
-            );
+            $norm_q           = mb_strtolower( trim( preg_replace( '/\s+/u', ' ', $question ) ) );
 
             if ( ! $as_comments ) {
+                if ( ! isset( $seen_questions[ $norm_q ] ) ) {
+                    $existing_faqs[]            = array(
+                        'question' => $question,
+                        'answer'   => $reply,
+                        'date'     => $q_date_formatted,
+                    );
+                    $seen_questions[ $norm_q ]  = true;
+                    $meta_updated               = true;
+                }
                 $results[] = array(
                     'index'      => $index,
                     'comment_id' => 0,
@@ -218,6 +381,17 @@ class KavoshRank_Comment_REST_Handler {
                 continue;
             }
 
+            // Append to structured store FAQs only after successful insert and without duplicates.
+            if ( ! isset( $seen_questions[ $norm_q ] ) ) {
+                $existing_faqs[]           = array(
+                    'question' => $question,
+                    'answer'   => $reply,
+                    'date'     => $q_date_formatted,
+                );
+                $seen_questions[ $norm_q ] = true;
+                $meta_updated              = true;
+            }
+
             // Mark question as store FAQ, no rating meta
             update_comment_meta( $question_id, '_kavoshrank_generated', 1 );
             update_comment_meta( $question_id, '_kavoshrank_faq', 1 );
@@ -252,8 +426,11 @@ class KavoshRank_Comment_REST_Handler {
             $index++;
         }
 
-        // Persist structured FAQs into post meta
-        update_post_meta( $post_id, '_kavoshrank_faqs', $existing_faqs );
+        // Persist structured FAQs into post meta and flush post cache so visitors see updates immediately.
+        if ( $meta_updated ) {
+            update_post_meta( $post_id, '_kavoshrank_faqs', $existing_faqs );
+        }
+        clean_post_cache( $post_id );
 
         return new WP_REST_Response( array(
             'status'  => 'success',

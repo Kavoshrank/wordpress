@@ -183,6 +183,12 @@ class KavoshRank_REST_Controller {
 
             // 9. QA Comments & Threads Injection Endpoint
             register_rest_route( $namespace, '/qa-comments', array(
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => array( 'KavoshRank_Comment_REST_Handler', 'handle_get_qa_faqs' ),
+                'permission_callback' => array( $this, 'verify_token_permission' ),
+            ) );
+
+            register_rest_route( $namespace, '/qa-comments', array(
                 'methods'             => WP_REST_Server::CREATABLE,
                 'callback'            => array( 'KavoshRank_Comment_REST_Handler', 'handle_publish_qa_comments' ),
                 'permission_callback' => array( $this, 'verify_token_permission' ),
